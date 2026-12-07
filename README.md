@@ -17,12 +17,17 @@ libfprint driver or a general driver for every Goodix reader.
 On the development laptop:
 
 - Standard `fprintd-enroll` produced a new original-engine sealed template.
-- Standard `fprintd-verify` matched the enrolled finger in fresh sessions and
-  rejected a different finger.
+- Standard `fprintd-verify` matched the enrolled finger in fresh and warm
+  standby sessions and rejected a different finger.
+- Warm standby reuse reduced session open latency to ~17–24 ms and persisted
+  original SGX-sealed adaptive template updates across sessions via a
+  root-owned sidecar store without modifying `fprintd`'s original enrollment.
 - Fingerprint authentication succeeded through both **sudo** and a real
   desktop **Polkit** prompt.
 - An acquisition retry retained its SGX/TLS worker, then reached a match in the
-  same worker. The sensor transport restored successfully afterwards.
+  same worker. Suspend (`SIGUSR1`) teardown restored all 7 sensor registers and
+  unloaded the transport module cleanly, and resume (`SIGUSR2`) pre-warmed the
+  worker automatically.
 
 These are functional checks on one laptop, not measured biometric error rates.
 See [validation and limitations](docs/validation.md).
@@ -31,7 +36,9 @@ See [validation and limitations](docs/validation.md).
 
 - Huawei DMI vendor `HUAWEI`, product `MACHC-WAX9`.
 - ACPI device `GXFP51B7:00`, original ChicagoHS profile12, 80×64 samples.
-- x86-64 Linux; tested with Omarchy/Arch kernel `7.2.5-3-omarchy`.
+- x86-64 Linux with `intel_iommu=on`; verified on Omarchy/Arch kernels `7.2.5`
+  through `7.3.6` using `UTS_RELEASE` and `native-sgx/kernel_modules.py`
+  per-kernel module builds.
 - Python3.11 or newer for the build and host scripts.
 - Working Intel SGX, `/dev/sgx_vepc`, KVM, and the required EPC capacity.
 - Running-kernel headers and BTF matching the kernel's IOVA layout. The
@@ -105,8 +112,17 @@ pkexec /usr/bin/python3 -B "$PWD/native-sgx/install_engine_candidate.py" \
 
 Readiness failure restores the previous release and service configuration.
 Installation preserves existing enrollments and does not change PAM. Keep the
-previous protected release for rollback. After a kernel update, rebuild for
-that kernel before installing a new release.
+previous protected release for rollback.
+
+To enable boot-time pre-warming, clean suspend/resume handling, and automatic
+per-kernel transport rebuilds:
+
+```sh
+sudo systemctl enable gxfp51b7-backend.service
+sudo install -m 0755 /opt/gxfp51b7/current/native-sgx/gxfp51b7-sleep \
+  /usr/lib/systemd/system-sleep/gxfp51b7-sleep
+sudo /usr/bin/python3 -I /opt/gxfp51b7/current/native-sgx/kernel_modules.py --sync
+```
 
 ## Enroll and verify
 

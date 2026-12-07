@@ -29,7 +29,7 @@ ORIGINAL = PROJECT / 'windows-driver-1.1.151.18/extracted/source'
 STARTUP_SECONDS = 120
 STEP_SECONDS = 60
 CLOSE_SECONDS = 45
-SESSION_SECONDS = 1200
+SESSION_SECONDS = 3600
 MAX_RPC_REQUESTS = 65536
 MAX_FRAMES = 512
 ENGINE_STATUS_FIELDS = WORKER_STATUS_FIELDS | frozenset('''
@@ -44,6 +44,7 @@ engine_baseline_overlay_sgx_result engine_baseline_profile engine_detach_sgx_res
 engine_einit_result engine_log_callbacks_discarded engine_logs_discarded engine_overlay_sgx_result
 engine_probe_result engine_profile engine_runtime_init_result engine_unsupported_or_invalid_ocall
 engine_call_cancelled_or_ocall_limit engine_ecall_number wbdi_ecall_number exact_length expected
+exported_adaptive_update
 frames initialized intel_le_runtime_result key_length_valid original_baseline_probe_result
 original_engine_service_result output_length pair_le_einit_result pair_le_token_sgx_result
 pair_le_whitelist_sgx_result pair_probe_result pair_side plaintext_length reader retries
@@ -119,9 +120,10 @@ def default_bridge(report):
 
 class EngineReader:
     """Private worker session. Public ownership and IDs belong to the backend."""
-    def __init__(self, report=None, bridge_factory=default_bridge):
+    def __init__(self, report=None, bridge_factory=default_bridge, sealed_input_factory=None):
         self.report = report or (lambda message: print(message, flush=True))
         self.bridge_factory = bridge_factory
+        self.sealed_input_factory = sealed_input_factory
         self.frames = 0
         self.bridge = self.transport = self.control = None
         self.transport_child = self.control_child = None
@@ -141,7 +143,8 @@ class EngineReader:
         if self.closed or self.pid > 0 or self.control is not None:
             raise RuntimeError('Original Engine worker already started or closed')
         try:
-            self.sealed_fd = create_sealed_input(report=self.report)
+            loader = self.sealed_input_factory or create_sealed_input
+            self.sealed_fd = loader(report=self.report)
             self.epc_fd = os.open('/dev/sgx_vepc', os.O_RDWR | os.O_CLOEXEC)
             self.log_fd = session_log()
             self.bridge = self.bridge_factory(self.report)

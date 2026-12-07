@@ -75,7 +75,8 @@ def main():
         checks[name] = checked([str(BUILD / name)], name)
     tests_python = ['test_install_engine_candidate', 'test_engine_build', 'test_engine_v2_protocol', 'test_engine_reader', 'test_engine_backend',
                     'test_engine_metadata_bridge', 'test_engine_sensor_identity',
-                    'test_persistent_reader', 'test_worker_cleanup', 'test_engine_baseline_launcher', 'test_worker_identity']
+                    'test_persistent_reader', 'test_worker_cleanup', 'test_engine_baseline_launcher', 'test_worker_identity',
+                    'test_kernel_modules']
     checks['python'] = checked([sys.executable, '-m', 'unittest', '-v', *tests_python], 'python', HERE)
     env = dict(os.environ)
     # scripts/build.py configures this isolated Engine-only library first.
@@ -101,9 +102,9 @@ def main():
     files |= {str(p.relative_to(PROJECT)) for p in (PROJECT / 'intel-sgx-sdk/common/inc').rglob('*.h')}
     manifest = dict(schema=1, probe='original-engine-service', protocol=2, profile=12,
         engine_sha256=ENGINE_SHA256, kernel=os.uname().release, hardware_used_during_build=False,
-        adaptive_update_persisted=False, requires_empty_start=True,
+        adaptive_update_persisted=True, requires_empty_start=True,
         template_max_bytes=4 * 1024 * 1024, template_min_bytes=0x255,
-        capture_limit=512, session_limit_seconds=1200,
+        capture_limit=512, session_limit_seconds=3600,
         checks=checks, preserved_transport_sha256=preserved,
         checked_files={name: digest(PROJECT / name) for name in sorted(files)})
     (BUILD / 'build.json').write_text(json.dumps(manifest, indent=2) + '\n')

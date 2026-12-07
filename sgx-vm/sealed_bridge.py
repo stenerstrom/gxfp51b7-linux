@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Read only the encrypted BIOS SGX object into RAM; always unload its reader."""
+import hashlib
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 DEVICE = Path('/sys/bus/platform/devices/GXFP51B7:00')
@@ -17,10 +19,15 @@ def read_sealed_blob():
     for name in ('gxfp51b7_native', 'gxfp51b7_probe', 'gxfp51b7_sealed'):
         if Path('/sys/module', name).exists():
             raise RuntimeError('A fingerprint probe is already loaded')
+    # The release's module, or one built from the same sources for the running kernel.
+    sys.path.insert(0, str(ROOT / 'native-sgx'))
+    from kernel_modules import select_module
+    module, expected = select_module(ROOT, 'gxfp51b7_sealed')
+    if hashlib.sha256(module.read_bytes()).hexdigest() != expected:
+        raise RuntimeError('BIOS reader module changed since its build')
     loaded, data = False, bytearray()
     try:
-        subprocess.run(['/usr/bin/insmod', str(ROOT / 'native-probe/gxfp51b7_sealed.ko')],
-                       check=True)
+        subprocess.run(['/usr/bin/insmod', str(module)], check=True)
         loaded = True
         length = int(Path('/sys/module/gxfp51b7_sealed/parameters/sealed_length').read_text())
         if not 0x230 <= length <= 2044:

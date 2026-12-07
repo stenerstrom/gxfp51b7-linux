@@ -11,12 +11,15 @@
 #define SERVICE_INPUT 0x400000ULL
 #define SERVICE_OUTPUT 0x800000ULL
 #define SERVICE_MAX_FRAMES 512U
-#define SERVICE_ACTION_SECONDS 1200U
+#define SERVICE_RETAIN_MAX_FRAMES 420U
+#define SERVICE_ACTION_SECONDS 3600U
+#define SERVICE_LIFT_RESET_SECONDS 2ULL
 
 static int service_command_fd = -1;
 static unsigned service_frames;
 static uint32_t service_last_request;
 static uint64_t service_session;
+static uint64_t service_last_frame_time;
 static GxoeHeader service_final_request;
 static int service_final_pending, service_final_error;
 static int service_wait_remove;
@@ -183,16 +186,24 @@ static uint32_t service_classification_event(int classification, int *wait_remov
     return GXOE_RETRY;
 }
 
-/* fprintd ends a libfprint verify action on an acquisition retry, then starts
- * another action in the same claim. Preserve only this healthy, nonfinal path.
- * The original per-image preparation replaces the current image on retry;
- * completed identity decisions still destroy their worker. */
+/* Retain a healthy paired worker across verification retries and completed or
+ * cancelled verify actions while frame headroom remains. Template I/O is always
+ * wiped at END_ACTION. Enrollment and unhealthy states always destroy the worker. */
 static int service_end_retry(uint32_t operation, GxoeMetadata *acknowledgement)
 {
     if (operation != GXOE_END_ACTION || service_action.action != GXOE_BEGIN_VERIFY ||
-        service_action.done || service_action.enrollment_live || !service_wait_remove ||
-        service_last_event != GXOE_RETRY || baseline_store.failed ||
-        baseline_transport_failed || timed_out) return 0;
+        service_action.enrollment_live || baseline_store.failed ||
+        baseline_transport_failed || timed_out || service_frames >= SERVICE_RETAIN_MAX_FRAMES)
+        return 0;
+    int is_retry = (!service_action.done && service_wait_remove && service_last_event == GXOE_RETRY);
+    int is_done_verify = (service_action.done &&
+                          (service_last_event == GXOE_MATCH || service_last_event == GXOE_NO_MATCH));
+    int is_idle_cancel = (!service_action.done &&
+                          (service_last_event == GXOE_WAIT_FINGER ||
+                           service_last_event == GXOE_WAIT_REMOVE ||
+                           service_last_event == GXOE_READY));
+    if (!is_retry && !is_done_verify && !is_idle_cancel)
+        return 0;
     if (es_action_end(&service_action)) return -1;
     *acknowledgement = (GxoeMetadata){.flags = GXOE_RETRY_SESSION_RETAINED};
     service_last_event = GXOE_READY;
@@ -206,6 +217,7 @@ static int service_step(const struct image *wbdi, EngineBaselineProbe *applicati
     if (!service_action.action || service_action.done) return EINVAL;
     int classification = -1;
     if (service_current_image(wbdi, &classification)) return EIO;
+    service_last_frame_time = monotonic_seconds();
     int result = 0;
     *event = service_classification_event(classification, &service_wait_remove);
     if (classification == 2) {
@@ -311,6 +323,12 @@ static int service_stage(const struct image *targets)
             if (service_action.action || service_socket_read(ram + SERVICE_INPUT, request.payload_length)) {
                 result = service_action.action ? EBUSY : EPIPE; goto pending;
             }
+            if (service_wait_remove && service_last_frame_time > 0) {
+                uint64_t now = monotonic_seconds();
+                if (now > service_last_frame_time &&
+                    now - service_last_frame_time >= SERVICE_LIFT_RESET_SECONDS)
+                    service_wait_remove = 0;
+            }
             result = es_action_begin(&service_action, GXOE_BEGIN_VERIFY, request.payload_length);
         } else if (request.operation == GXOE_BEGIN_ENROLL) {
             result = es_action_begin(&service_action, GXOE_BEGIN_ENROLL, 0);
@@ -325,7 +343,7 @@ static int service_stage(const struct image *targets)
         service_last_event = event;
         if (service_reply(&request, 0, event, &service_action.metadata,
                            ram + SERVICE_OUTPUT)) { result = EPIPE; break; }
-        if (event == GXOE_ENROLL_COMPLETE) {
+        if (service_action.metadata.blob_length) {
             explicit_bzero(ram + SERVICE_OUTPUT, service_action.metadata.blob_length);
             service_action.metadata.blob_length = 0;
         }
@@ -358,8 +376,10 @@ cleanup:
     explicit_bzero(ram + SERVICE_INPUT, GXOE_TEMPLATE_MAX);
     explicit_bzero(ram + SERVICE_OUTPUT, GXOE_TEMPLATE_MAX);
     service_final_error = result;
-    printf("original_engine_service_result=%d frames=%u discarded_adaptive_update=%u\n",
-           result, service_frames, !!(service_action.metadata.flags & GXOE_ADAPTIVE_UPDATE_DISCARDED));
+    printf("original_engine_service_result=%d frames=%u discarded_adaptive_update=%u exported_adaptive_update=%u\n",
+           result, service_frames,
+           !!(service_action.metadata.flags & GXOE_ADAPTIVE_UPDATE_DISCARDED),
+           !!(service_action.metadata.flags & GXOE_ADAPTIVE_UPDATE_EXPORTED));
     return result ? -1 : 0;
 }
 

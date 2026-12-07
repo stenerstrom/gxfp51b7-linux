@@ -106,7 +106,7 @@ def protected_directory(path, owner=0):
 
 
 def file_mode(name):
-    return 0o755 if name == EXECUTABLE else 0o644
+    return 0o755 if name in (EXECUTABLE, 'native-sgx/gxfp51b7-sleep') else 0o644
 
 
 def verify_release(release, checked, owner=0):
@@ -359,7 +359,7 @@ def main():
     apply_transaction(ROOT / 'current', release, updates, system, probe, unchanged)
     emit('original_engine_candidate_installed', release=release.name, readiness_passed=True,
          old_templates_preserved=True, templates_deleted=False, pam_changed=False,
-         adaptive_update_persisted=False)
+         adaptive_update_persisted=True)
 
 
 if __name__ == '__main__':

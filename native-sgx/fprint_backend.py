@@ -339,7 +339,7 @@ def listen(reader, socket_path, lifetime=1800, ready_callback=None):
         bound = True
         os.chmod(socket_path, 0o600)
         listener.listen(4)
-        listener.settimeout(1)
+        listener.settimeout(0.25 if hasattr(reader, 'service_control') else 1)
         print('libfprint_native_backend_ready=1 socket=' + str(socket_path), flush=True)
         notify_path = os.environ.get('NOTIFY_SOCKET')
         if notify_path:
@@ -351,6 +351,11 @@ def listen(reader, socket_path, lifetime=1800, ready_callback=None):
             ready_callback()
         deadline = time.monotonic() + lifetime if lifetime else None
         while deadline is None or time.monotonic() < deadline:
+            if hasattr(reader, 'service_control'):
+                try:
+                    reader.service_control()
+                except Exception as error:
+                    print(request_error_metadata(error), flush=True)
             try:
                 connection, address = listener.accept()
             except socket.timeout:

@@ -13,7 +13,7 @@ It does not modify shared `system-auth`, SSH, the password lock-screen service,
 autologin, or keyring/session configuration.
 
 The tested block checks the existing faillock policy, skips fingerprints when
-the lid is closed, runs pam_fprintd with one completed attempt and a15-second
+the lid is closed, runs `pam_fprintd` with up to 3 attempts and a 20-second
 timeout, and resets faillock on fingerprint success. Password fallback remains
 in the original service stack. Acquisition retries are nonfinal fprintd events
 and do not consume a completed attempt.

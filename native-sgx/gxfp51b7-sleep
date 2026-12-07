@@ -1,0 +1,18 @@
+#!/bin/bash
+# Cleanly tear down any warm/active GXFP51B7 sensor session before suspend so
+# factory registers are restored and the kernel module is unloaded before S3,
+# then re-warm cleanly after resume for instant lock-screen unlock.
+
+case "${1:-}" in
+  pre)
+    systemctl kill -s SIGUSR1 --kill-who=main gxfp51b7-backend.service 2>/dev/null || true
+    for _ in $(seq 1 60); do
+      [[ ! -d /sys/module/gxfp51b7_engine_service ]] && break
+      sleep 0.1
+    done
+    ;;
+  post)
+    systemctl --no-block kill -s SIGUSR2 --kill-who=main gxfp51b7-backend.service 2>/dev/null || true
+    ;;
+esac
+exit 0

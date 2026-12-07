@@ -31,10 +31,10 @@ class BuildManifestTests(unittest.TestCase):
                   'test_startup_factory', 'test_startup_baseline', 'test_startup_service',
                   'python', 'libfprint', 'libfprint_tests'}
         self.manifest = dict(schema=1, probe='original-engine-service', protocol=2, profile=12,
-                             engine_sha256=self.engine_hash, adaptive_update_persisted=False,
+                             engine_sha256=self.engine_hash, adaptive_update_persisted=True,
                              requires_empty_start=True, hardware_used_during_build=False,
                              template_min_bytes=0x255, template_max_bytes=4 * 1024 * 1024,
-                             capture_limit=512, session_limit_seconds=1200, kernel='synthetic-kernel',
+                             capture_limit=512, session_limit_seconds=3600, kernel='synthetic-kernel',
                              checked_files=files,
                              checks={name: {'exit_code': 0} for name in checks})
 
@@ -104,7 +104,7 @@ class BuildManifestTests(unittest.TestCase):
 
     def test_wrong_candidate_identity_or_adaptation_claim_is_rejected(self):
         for name, wrong in (('probe', 'original-engine-baseline'), ('protocol', 1),
-                            ('profile', 13), ('adaptive_update_persisted', True),
+                            ('profile', 13), ('adaptive_update_persisted', False),
                             ('requires_empty_start', False)):
             with self.subTest(name=name):
                 original = self.manifest[name]

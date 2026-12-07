@@ -34,26 +34,37 @@ baseline. Images and calibration remain transient RAM. Original enrollment
 classification, preprocessing, merging and completion counters decide which
 placements contribute; libfprint carries progress and retry reports.
 
+To eliminate repeated cold starts (~2–3 s), the backend caches running-kernel
+BTF IOVA-layout verification per `(boot_id, uname -r)` and caches the immutable
+encrypted BIOS container in a sealed memfd once per backend process.
+
+Healthy verification workers are retained in warm standby across sessions (up
+to 15 minutes idle, 55 minutes total age, or 380 frames) while keeping the
+sensor in idle mode (`0x70`) and the worker blocked in `recv()` at 0% CPU.
+Enrollment (`BEGIN_ENROLL`) always discards any warm standby worker and starts
+fresh. Between rapid verification retries (<2 s, such as `pam_fprintd`
+`max-tries=3`), the finger-removal gate stays active; on a new transaction
+(>=2 s later), the removal gate resets so an immediate touch matches on the
+first frame.
+
+`SIGUSR1` (sent by `/usr/lib/systemd/system-sleep/gxfp51b7-sleep` before
+suspend) immediately closes any active or standby worker, restores all 7 sensor
+registers, and unloads `gxfp51b7_engine_service.ko`. `SIGUSR2` on resume
+re-enables claims and pre-warms a clean standby worker in the background.
+
 The exported enrollment is an opaque, originally sealed template in FpPrint.
-fprintd stores it normally. A legacy SIFT template is a different representation
-and cannot be converted by changing a schema marker.
+fprintd stores it normally. When Engine17 returns `result == 1` (match with
+adaptive update), the worker exports the SGX-sealed update via Engine16 to the
+root backend and wipes its output buffer. The backend atomically persists the
+update under `/var/lib/gxfp51b7-adaptive` (`0700` root, keyed by
+`sha256(original_fprintd_blob)`, retaining a `.prev` backup) and strips the
+blob before replying to `libfprint`. The original `fprintd` enrollment is never
+modified; if an adapted blob ever fails to unseal (`EIO`), the backend
+quarantines it and transparently falls back to the untouched original template.
 
-A healthy nonfinal verification acquisition retry can end the current
-libfprint action while retaining the worker, its calibration and actual-lift
-gate. Protocol flag `RETRY_SESSION_RETAINED` (bit4) is valid only on an empty
-`END_ACTION`/`CLOSED` acknowledgement. Host template buffers are erased at that
-boundary. A subsequent `BEGIN_VERIFY` must provide a template again before
-another step. Only actual vendor empty classification clears the removal gate.
-
-Completed decisions, enrollment completion, cancellation, error and timeout
-close the worker and restore the sensor. General reuse after a completed match
-or nonmatch is not implemented. Original adaptive updates are exported and
-erased, without persisting the replacement template. Match-with-update still
-counts as a match.
-
-The session has a512-frame and1200-second outer bound. Template bodies have a
-4MiB engineering cap and0x255 minimum. These are integration bounds, not vendor
-accuracy thresholds. Original matching thresholds are unchanged.
+The session has a 512-frame and 3600-second outer bound. Template bodies have a
+4 MiB engineering cap and `0x255` minimum. These are integration bounds, not
+vendor accuracy thresholds. Original matching thresholds are unchanged.
 
 ## Source layout
 

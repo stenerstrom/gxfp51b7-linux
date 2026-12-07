@@ -99,11 +99,15 @@ class TlsBridge:
             self.module_path = ROOT / 'native-probe/engine-probe/gxfp51b7_engine.ko'
         elif original_engine_session:
             self.module_name = 'gxfp51b7_engine_service'
-            self.module_path = ROOT / 'native-probe/engine-service/gxfp51b7_engine_service.ko'
+            # The release's module, or one built from the same sources for the running kernel.
+            sys.path.insert(0, str(ROOT / 'native-sgx'))
+            from kernel_modules import select_module
+            self.module_path, self.module_sha256 = select_module(ROOT, self.module_name)
         if type(factory_calibration) is not bool or (factory_calibration and
                 native_session is None and not original_engine_baseline and not original_engine_session):
             raise ValueError('Factory calibration requires a private native capture session')
         self.allow_capture = allow_capture
+        self.verbose_trace = os.environ.get('GXFP51B7_VERBOSE') == '1'
         self.image_consumer = image_consumer
         self.finished = False
         self.capture_started = False
@@ -161,8 +165,8 @@ class TlsBridge:
                 expected_scope = 'original-engine-service' if original_engine_session else 'original-engine-baseline'
                 if manifest.get('schema') != 1 or manifest.get('probe') != expected_scope:
                     raise RuntimeError('Unexpected original Engine transport manifest')
-                expected_module_hash = manifest.get('checked_files', {}).get(
-                    str(self.module_path.relative_to(ROOT)), '')
+                expected_module_hash = (self.module_sha256 if original_engine_session else
+                    manifest.get('checked_files', {}).get(str(self.module_path.relative_to(ROOT)), ''))
                 if not isinstance(expected_module_hash, str) or not re.fullmatch('[0-9a-f]{64}', expected_module_hash):
                     raise RuntimeError('Missing original baseline transport identity')
             if hashlib.sha256(self.module_path.read_bytes()).hexdigest() != expected_module_hash:
@@ -255,8 +259,9 @@ class TlsBridge:
             if operation == 2 and 5 <= len(payload) <= 4092:
                 if os.write(self.fd, payload) != len(payload):
                     return errno.EIO, b''
-                self.report('tls_bridge_sent_record_bytes=' + str(len(payload)) +
-                            ' record_type=' + str(payload[0]))
+                if self.verbose_trace:
+                    self.report('tls_bridge_sent_record_bytes=' + str(len(payload)) +
+                                ' record_type=' + str(payload[0]))
                 return 0, b''
             if operation == 3 and len(payload) == 4:
                 wanted, = struct.unpack('<I', payload)
@@ -266,8 +271,9 @@ class TlsBridge:
                 # Keep each virtual-UART reply below the default guest queue
                 # size instead of bursting an entire encrypted image into it.
                 data = os.read(self.fd, min(wanted, RECEIVE_CHUNK))
-                self.report('tls_bridge_received_bytes=' + str(len(data)) +
-                            ' requested_bytes=' + str(wanted))
+                if self.verbose_trace:
+                    self.report('tls_bridge_received_bytes=' + str(len(data)) +
+                                ' requested_bytes=' + str(wanted))
                 if not data:
                     return errno.EIO, b''
                 return 0, data + struct.pack('<I', zlib.crc32(data))
@@ -287,7 +293,8 @@ class TlsBridge:
                     return errno.ENODEV, b''
                 fcntl.ioctl(self.fd, CAPTURE)
                 self.capture_started = True
-                self.report('capture_bridge_single_image_requested=1')
+                if self.verbose_trace or self.image_count == 0:
+                    self.report('capture_bridge_single_image_requested=1')
                 return 0, b''
             if operation == 7 and self.allow_capture and self.capture_started and \
                     (self.session or not self.image_received) and len(payload) == 10564:
@@ -298,16 +305,17 @@ class TlsBridge:
                     self.report('capture_host_source_crc_valid=0')
                     return errno.EBADMSG, b''
                 try:
-                    total = sum(pixels)
-                    count = len(pixels)
-                    mean = total / count
-                    variance = sum((value - mean) ** 2 for value in pixels) / count
-                    self.report('capture_host_source_crc_valid=1 pixels=' + str(count) +
-                                ' width=' + str(WIDTH) + ' height=' + str(HEIGHT))
-                    self.report('capture_host_pixel_min=' + str(min(pixels)) +
-                                ' max=' + str(max(pixels)) +
-                                ' distinct=' + str(len(set(pixels))) +
-                                ' stddev=' + format(variance ** 0.5, '.2f'))
+                    if self.verbose_trace:
+                        total = sum(pixels)
+                        count = len(pixels)
+                        mean = total / count
+                        variance = sum((value - mean) ** 2 for value in pixels) / count
+                        self.report('capture_host_source_crc_valid=1 pixels=' + str(count) +
+                                    ' width=' + str(WIDTH) + ' height=' + str(HEIGHT))
+                        self.report('capture_host_pixel_min=' + str(min(pixels)) +
+                                    ' max=' + str(max(pixels)) +
+                                    ' distinct=' + str(len(set(pixels))) +
+                                    ' stddev=' + format(variance ** 0.5, '.2f'))
                     if self.session:
                         self.session.accept(pixels)
                         fcntl.ioctl(self.fd, IDLE)
@@ -319,7 +327,8 @@ class TlsBridge:
                 finally:
                     for index in range(len(pixels)):
                         pixels[index] = 0
-                    self.report('capture_host_decoded_pixels_erased=1 image_bytes_logged=0')
+                    if self.verbose_trace:
+                        self.report('capture_host_decoded_pixels_erased=1 image_bytes_logged=0')
                 return 0, b''
             if operation == 8 and not payload and self.original_engine_baseline:
                 return 0, self.sensor_identity()

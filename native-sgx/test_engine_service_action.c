@@ -145,7 +145,14 @@ int main(void)
         assert(!es_process_image(&state, 0x3000, &event) && event == events[i]);
         assert(state.done == (decisions[i] != -2));
         assert(calls[ES_UPDATE] == (decisions[i] == 1));
-        assert(!!(state.metadata.flags & GXOE_ADAPTIVE_UPDATE_DISCARDED) == (decisions[i] == 1));
+        assert(!!(state.metadata.flags & GXOE_ADAPTIVE_UPDATE_EXPORTED) == (decisions[i] == 1));
+        assert(state.metadata.blob_length == (decisions[i] == 1 ? 4096U : 0U));
+        if (decisions[i] == 1) {
+            assert(memory[state.output] == 0x6c && memory[state.output + 4095] == 0x6c);
+        } else {
+            for (unsigned j = 0; j < 4096; j++) assert(memory[state.output + j] == 0);
+        }
+        assert(!es_action_end(&state) && !state.done && !state.action);
         for (unsigned j = 0; j < 4096; j++) assert(memory[state.output + j] == 0);
     }
     reset(); assert(!es_action_begin(&state, GXOE_BEGIN_VERIFY, 4096));

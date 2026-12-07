@@ -2,10 +2,24 @@
 """Verify running kernel BTF before using its private DMA-cookie prefix."""
 from pathlib import Path
 import json
+import os
 import struct
 
+_VERIFIED_CACHE = {}
 
-def verify_layout():
+
+def _boot_identity():
+    try:
+        boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    except OSError:
+        boot_id = ''
+    return (boot_id, os.uname().release)
+
+
+def verify_layout(use_cache=True):
+    key = _boot_identity()
+    if use_cache and key[0] and key in _VERIFIED_CACHE:
+        return dict(_VERIFIED_CACHE[key])
     data = Path('/sys/kernel/btf/vmlinux').read_bytes()
     magic, version, flags, hdr, toff, tlen, soff, slen = struct.unpack_from('<HBBIIIII', data)
     if magic != 0xeb9f or version != 1 or flags:
@@ -44,8 +58,11 @@ def verify_layout():
     if iovad['size'] != 128 or any(offsets.get(n) != bit for n, bit in
             {'granule': 256, 'start_pfn': 320, 'anchor': 512}.items()):
         raise ValueError('Unexpected iova_domain ABI')
-    return {'kernel_dma_cookie_iovad_offset': 0, 'iova_domain_size': iovad['size'],
-            'iova_member_offsets_bits': offsets, 'layout_verified': True}
+    result = {'kernel_dma_cookie_iovad_offset': 0, 'iova_domain_size': iovad['size'],
+              'iova_member_offsets_bits': offsets, 'layout_verified': True}
+    if key[0]:
+        _VERIFIED_CACHE[key] = result
+    return dict(result)
 
 
 if __name__ == '__main__':

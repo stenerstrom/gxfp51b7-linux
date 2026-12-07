@@ -8,7 +8,7 @@
 #include <string.h>
 
 #define ENGINE_RPC_TIMEOUT_SECONDS 150
-#define ENGINE_POLL_MS 100
+#define ENGINE_POLL_MS 20
 
 typedef struct {
   guint operation;
@@ -546,7 +546,7 @@ engine_open (FpDevice *device)
   self->ending = FALSE;
   g_cancellable_reset (self->cancellable);
   fpi_device_report_finger_status (device, FP_FINGER_STATUS_NONE);
-  g_message ("Original Engine startup requires an empty fingerprint reader");
+  g_debug ("Original Engine opening session");
   start_request (self, GXOE_OPEN_SESSION);
 }
 

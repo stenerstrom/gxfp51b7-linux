@@ -34,7 +34,8 @@ enum GxoeEvent {
 enum GxoeFlags {
     GXOE_ADAPTIVE_UPDATE_DISCARDED = 1U,
     GXOE_REQUIRES_EMPTY_START = 2U,
-    GXOE_RETRY_SESSION_RETAINED = 4U
+    GXOE_RETRY_SESSION_RETAINED = 4U,
+    GXOE_ADAPTIVE_UPDATE_EXPORTED = 8U
 };
 
 /* Requests have status=event=0. DESCRIBE/OPEN request session_id=0.

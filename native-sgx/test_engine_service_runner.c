@@ -77,32 +77,46 @@ int main(void)
     assert(service_classification_event(0, &wait_remove) == GXOE_WAIT_REMOVE);
     assert(service_classification_event(2, &wait_remove) == GXOE_WAIT_FINGER && !wait_remove);
 
-    /* An acquisition retry erases host template I/O but keeps only the paired
-     * state and a real-empty gate. A STEP cannot consume an erased template. */
+    /* Healthy verify retries, completed verifies and idle cancels erase host
+     * template I/O while keeping the paired worker if frame headroom remains. */
     service_action = (EngineServiceAction){.memory = ram, .scratch = PARAMS,
         .input = SERVICE_INPUT, .output = SERVICE_OUTPUT,
         .action = GXOE_BEGIN_VERIFY, .template_length = GXOE_TEMPLATE_MIN, .needs_baseline = 1};
-    service_last_event = GXOE_RETRY; service_wait_remove = 1;
-    for (int rejected = 0; rejected < 9; rejected++) {
+    service_last_event = GXOE_RETRY; service_wait_remove = 1; service_frames = 10;
+    for (int rejected = 0; rejected < 7; rejected++) {
         uint32_t operation = GXOE_END_ACTION;
         switch (rejected) {
         case 0: operation = GXOE_CLOSE_SESSION; break;
         case 1: service_action.action = GXOE_BEGIN_ENROLL; break;
-        case 2: service_action.done = 1; break;
-        case 3: service_action.enrollment_live = 1; break;
-        case 4: service_wait_remove = 0; break;
-        case 5: service_last_event = GXOE_MATCH; break;
-        case 6: baseline_store.failed = 1; break;
-        case 7: baseline_transport_failed = 1; break;
-        case 8: timed_out = 1; break;
+        case 2: service_action.enrollment_live = 1; break;
+        case 3: baseline_store.failed = 1; break;
+        case 4: baseline_transport_failed = 1; break;
+        case 5: timed_out = 1; break;
+        case 6: service_frames = SERVICE_RETAIN_MAX_FRAMES; break;
         }
         GxoeMetadata ack;
         assert(!service_end_retry(operation, &ack));
         service_action.action = GXOE_BEGIN_VERIFY; service_action.done = 0;
         service_action.enrollment_live = 0; service_wait_remove = 1;
         service_last_event = GXOE_RETRY; baseline_store.failed = 0;
-        baseline_transport_failed = 0; timed_out = 0;
+        baseline_transport_failed = 0; timed_out = 0; service_frames = 10;
     }
+    /* Completed MATCH and NO_MATCH and idle WAIT_FINGER also retain cleanly. */
+    for (int mode = 0; mode < 3; mode++) {
+        service_action = (EngineServiceAction){.memory = ram, .scratch = PARAMS,
+            .input = SERVICE_INPUT, .output = SERVICE_OUTPUT,
+            .action = GXOE_BEGIN_VERIFY, .template_length = GXOE_TEMPLATE_MIN,
+            .done = (mode < 2)};
+        service_last_event = mode == 0 ? GXOE_MATCH : mode == 1 ? GXOE_NO_MATCH : GXOE_WAIT_FINGER;
+        service_wait_remove = (mode < 2);
+        GxoeMetadata warm_ack;
+        assert(service_end_retry(GXOE_END_ACTION, &warm_ack) == 1);
+        assert(warm_ack.flags == GXOE_RETRY_SESSION_RETAINED && !service_action.done && !service_action.action);
+    }
+    service_action = (EngineServiceAction){.memory = ram, .scratch = PARAMS,
+        .input = SERVICE_INPUT, .output = SERVICE_OUTPUT,
+        .action = GXOE_BEGIN_VERIFY, .template_length = GXOE_TEMPLATE_MIN, .needs_baseline = 1};
+    service_last_event = GXOE_RETRY; service_wait_remove = 1; service_frames = 10;
     memset(ram + SERVICE_INPUT, 0x71, GXOE_TEMPLATE_MAX);
     memset(ram + SERVICE_OUTPUT, 0x42, GXOE_TEMPLATE_MAX);
     GxoeMetadata ack;

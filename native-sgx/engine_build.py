@@ -18,6 +18,8 @@ REQUIRED_FILES = frozenset({
     'vendor-assets.json',
     'native-sgx/test_worker_identity.py',
     'native-sgx/install_engine_candidate.py', 'native-sgx/check_engine_candidate.py',
+    'native-sgx/kernel_modules.py', 'native-sgx/test_kernel_modules.py',
+    'native-sgx/gxfp51b7-sleep',
     'native-sgx/gxfp51b7-engine-backend.service', 'native-sgx/fprintd-engine.conf',
     'native-sgx/test_install_engine_candidate.py',
     'native-sgx/ENGINE_CANDIDATE.md',
@@ -81,9 +83,9 @@ def verify_build(project=None):
             manifest.get('engine_sha256') != ENGINE_SHA256 or
             manifest.get('template_max_bytes') != 4 * 1024 * 1024 or
             manifest.get('template_min_bytes') != 0x255 or
-            manifest.get('capture_limit') != 512 or manifest.get('session_limit_seconds') != 1200 or
+            manifest.get('capture_limit') != 512 or manifest.get('session_limit_seconds') != 3600 or
             not isinstance(manifest.get('kernel'), str) or not manifest['kernel'] or
-            manifest.get('adaptive_update_persisted') is not False or
+            manifest.get('adaptive_update_persisted') is not True or
             manifest.get('requires_empty_start') is not True):
         raise ValueError('Unexpected original Engine candidate identity')
     files = manifest.get('checked_files')

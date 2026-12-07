@@ -116,6 +116,28 @@ class ProtocolTests(unittest.TestCase):
         decoded = p.read_reply(MemorySocket(encoded_reply(reply)), request)
         self.assertEqual((decoded.event, decoded.flags, decoded.blob), (p.MATCH, 1, bytearray()))
 
+    def test_match_exported_adaptive_update_roundtrip_and_bounds(self):
+        request = p.Request(p.STEP, 2, 1)
+        reply = p.Reply(p.STEP, 2, 1, event=p.MATCH, flags=p.ADAPTIVE_UPDATE_EXPORTED,
+                        blob=bytearray(b'u' * p.TEMPLATE_MIN))
+        decoded = p.read_reply(MemorySocket(encoded_reply(reply), chunk=11), request)
+        self.assertEqual(decoded.event, p.MATCH)
+        self.assertEqual(decoded.flags, p.ADAPTIVE_UPDATE_EXPORTED)
+        self.assertEqual(decoded.blob, bytearray(b'u' * p.TEMPLATE_MIN))
+        data = decoded.blob
+        decoded.close()
+        self.assertFalse(any(data))
+        for bad in (
+            p.Reply(p.STEP, 2, 1, event=p.MATCH, flags=p.ADAPTIVE_UPDATE_EXPORTED),
+            p.Reply(p.STEP, 2, 1, event=p.MATCH,
+                    flags=p.ADAPTIVE_UPDATE_EXPORTED | p.ADAPTIVE_UPDATE_DISCARDED,
+                    blob=bytearray(b'u' * p.TEMPLATE_MIN)),
+            p.Reply(p.STEP, 2, 1, event=p.NO_MATCH, flags=p.ADAPTIVE_UPDATE_EXPORTED,
+                    blob=bytearray(b'u' * p.TEMPLATE_MIN)),
+        ):
+            with self.assertRaises(ValueError):
+                p.validate_reply(bad)
+
     def test_retained_retry_ack_is_empty_and_only_valid_for_end_action(self):
         request = p.Request(p.END_ACTION, 4, 1)
         reply = p.Reply(p.END_ACTION, 4, 1, event=p.CLOSED, flags=4)

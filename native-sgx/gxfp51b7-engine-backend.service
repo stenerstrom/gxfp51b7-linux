@@ -12,6 +12,8 @@ Environment=GXFP51B7_SERVICE=1
 Environment=PYTHONDONTWRITEBYTECODE=1
 RuntimeDirectory=gxfp51b7-engine
 RuntimeDirectoryMode=0700
+StateDirectory=gxfp51b7-adaptive
+StateDirectoryMode=0700
 UMask=0077
 Restart=on-failure
 RestartSec=3
@@ -29,4 +31,7 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
 CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_MODULE CAP_SETUID CAP_SETGID
+
+[Install]
+WantedBy=multi-user.target
 

@@ -123,7 +123,13 @@ def check_session():
         if (properties.get('name') != 'Goodix ChicagoHS (original Engine)' or
                 properties.get('num-enroll-stages') != 20):
             raise RuntimeError('fprintd did not select the original Engine candidate')
-        call(path, interface, 'Claim', GLib.Variant('(s)', (pwd.getpwuid(1000).pw_name,)), timeout=150000)
+        owner_name = pwd.getpwuid(1000).pw_name
+        call(path, interface, 'Claim', GLib.Variant('(s)', (owner_name,)), timeout=150000)
+        claimed = True
+        call(path, interface, 'Release', timeout=150000)
+        claimed = False
+        # Verify warm standby reuse across consecutive empty claims.
+        call(path, interface, 'Claim', GLib.Variant('(s)', (owner_name,)), timeout=150000)
         claimed = True
         call(path, interface, 'Release', timeout=150000)
         claimed = False
@@ -133,17 +139,28 @@ def check_session():
                 call(path, interface, 'Release', timeout=150000)
         finally:
             bus.close_sync(None)
-    deadline = time.monotonic() + 5
-    while True:
-        if identity() != expected:
-            raise RuntimeError('Original Engine backend changed during readiness check')
-        count = clean_close_count(records(expected, checkpoint['__CURSOR']), checkpoint, expected)
-        remaining = [name for name in MODULES if Path('/sys/module', name).exists()]
-        if count == 1 and not remaining:
-            return
-        if time.monotonic() >= deadline:
-            raise RuntimeError('Original Engine cleanup evidence is incomplete')
-        time.sleep(.1)
+    # Trigger clean suspend teardown (SIGUSR1) to prove sensor register restore
+    # and module unload, then re-arm (SIGUSR2) so standby pre-warms cleanly.
+    subprocess.run(['/usr/bin/systemctl', 'kill', '-s', 'SIGUSR1', '--kill-who=main', UNIT],
+                   check=True, timeout=5)
+    try:
+        deadline = time.monotonic() + 10
+        while True:
+            if identity() != expected:
+                raise RuntimeError('Original Engine backend changed during readiness check')
+            events = records(expected, checkpoint['__CURSOR'])
+            count = clean_close_count(events, checkpoint, expected)
+            reused = any(e.get('MESSAGE', '').startswith('engine_backend_warm_session_reused=1')
+                         for e in events)
+            remaining = [name for name in MODULES if Path('/sys/module', name).exists()]
+            if count == 1 and reused and not remaining:
+                return
+            if time.monotonic() >= deadline:
+                raise RuntimeError('Original Engine cleanup evidence is incomplete')
+            time.sleep(.1)
+    finally:
+        subprocess.run(['/usr/bin/systemctl', 'kill', '-s', 'SIGUSR2', '--kill-who=main', UNIT],
+                       check=False, timeout=5)
 
 
 def main():

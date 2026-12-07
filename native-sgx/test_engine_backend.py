@@ -289,6 +289,133 @@ class BackendTests(unittest.TestCase):
         machine.assert_not_called()
         listener.assert_not_called()
 
+    def test_warm_standby_reuses_worker_across_verify_sessions_and_recycles_for_enroll(self):
+        import tempfile
+        from pathlib import Path
+        from engine_backend import AdaptiveTemplateStore
+
+        created = []
+        now = [100.0]
+
+        class WarmFakeReader(FakeReader):
+            def __init__(self):
+                super().__init__([p.MATCH, p.NO_MATCH, p.MATCH], retain_retries=True)
+                self.frames = 2
+                self.started = now[0]
+                self.seen_payloads = []
+
+            def request(self, operation, payload=None, cancelled=lambda: False):
+                self.calls.append(operation)
+                if operation == p.BEGIN_VERIFY:
+                    self.seen_payloads.append(bytes(payload))
+                    self.action, self.last_event = operation, None
+                    return p.Reply(operation, 1, 99, event=p.READY)
+                if operation == p.BEGIN_ENROLL:
+                    self.action, self.last_event = operation, None
+                    return p.Reply(operation, 1, 99, event=p.READY)
+                if operation == p.STEP:
+                    ev = self.events.pop(0) if self.events else p.MATCH
+                    self.last_event = ev
+                    self.frames += 1
+                    if ev == p.MATCH and len(self.seen_payloads) == 1:
+                        return p.Reply(operation, 1, 99, event=p.MATCH,
+                                       flags=p.ADAPTIVE_UPDATE_EXPORTED,
+                                       blob=bytearray(b'A' * p.TEMPLATE_MIN))
+                    return p.Reply(operation, 1, 99, event=ev)
+                if operation == p.END_ACTION:
+                    flags = p.RETRY_SESSION_RETAINED if self.action == p.BEGIN_VERIFY else 0
+                    self.action = self.last_event = None
+                    return p.Reply(operation, 1, 99, event=p.CLOSED, flags=flags)
+                if operation == p.CLOSE_SESSION:
+                    return p.Reply(operation, 1, 99, event=p.CLOSED)
+                return p.Reply(operation, 1, 99, event=p.READY)
+
+        def factory():
+            created.append(WarmFakeReader())
+            return created[-1]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = AdaptiveTemplateStore(Path(tmp) / 'adaptive')
+            backend = EngineBackend(reader_factory=factory, clock=lambda: now[0],
+                                    token_factory=lambda: 777,
+                                    identity_reader=lambda pid: self.owner,
+                                    warm_standby=True, adaptive_store=store)
+            orig = bytearray(b'O' * p.TEMPLATE_MIN)
+            # First session: cold start, MATCH exports adaptive update, stripped before libfprint.
+            self.request(backend, p.OPEN_SESSION, 1, 0)
+            self.request(backend, p.BEGIN_VERIFY, 2, payload=bytearray(orig))
+            step1 = self.request(backend, p.STEP, 3)
+            self.assertEqual(step1.event, p.MATCH)
+            self.assertEqual(step1.flags, 0)
+            self.assertEqual(step1.blob, bytearray())
+            end1 = self.request(backend, p.END_ACTION, 4)
+            self.assertEqual(end1.flags, 0)  # Hidden from libfprint on completed MATCH
+            self.request(backend, p.CLOSE_SESSION, 5)
+            backend.acknowledge_close()
+            self.assertEqual(len(created), 1)
+            self.assertFalse(created[0].closed)
+            self.assertIs(backend.standby_reader, created[0])
+
+            # Second session: reuses warm worker AND feeds persisted adaptive template!
+            now[0] += 10.0
+            self.request(backend, p.OPEN_SESSION, 1, 0)
+            self.request(backend, p.BEGIN_VERIFY, 2, payload=bytearray(orig))
+            self.assertEqual(len(created), 1)
+            self.assertEqual(created[0].seen_payloads[0], bytes(orig))
+            self.assertEqual(created[0].seen_payloads[1], b'A' * p.TEMPLATE_MIN)
+            self.assertEqual(self.request(backend, p.STEP, 3).event, p.NO_MATCH)
+            # Direct CLOSE_SESSION without END_ACTION parks cleanly after internal END_ACTION.
+            self.request(backend, p.CLOSE_SESSION, 4)
+            backend.acknowledge_close()
+            self.assertFalse(created[0].closed)
+            self.assertIs(backend.standby_reader, created[0])
+
+            # Suspend closes standby immediately and rejects new opens until resume.
+            backend.request_suspend()
+            backend.service_control()
+            self.assertTrue(created[0].closed)
+            self.assertIsNone(backend.standby_reader)
+            with self.assertRaises(OSError) as err:
+                self.request(backend, p.OPEN_SESSION, 1, 0)
+            self.assertEqual(err.exception.errno, errno.EAGAIN)
+
+            # Resume schedules prewarm and restores operation.
+            backend.request_resume()
+            backend.service_control()
+            self.assertIsNotNone(backend.prewarm_at)
+            now[0] += 2.0
+            backend.idle_cleanup()
+            self.assertEqual(len(created), 2)
+            self.assertIs(backend.standby_reader, created[1])
+
+            # Enrollment discards warm worker and starts fresh.
+            self.request(backend, p.OPEN_SESSION, 1, 0)
+            self.request(backend, p.BEGIN_ENROLL, 2)
+            self.assertTrue(created[1].closed)
+            self.assertEqual(len(created), 3)
+            backend.close()
+
+    def test_adaptive_store_quarantines_corrupt_sidecar_on_eio(self):
+        import hashlib, tempfile
+        from pathlib import Path
+        from engine_backend import AdaptiveTemplateStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = AdaptiveTemplateStore(Path(tmp) / 'adaptive')
+            orig = bytearray(b'O' * p.TEMPLATE_MIN)
+            key = hashlib.sha256(orig).hexdigest()
+            store.save(key, bytearray(b'B' * p.TEMPLATE_MIN))
+            self.assertEqual(store.load(key), bytearray(b'B' * p.TEMPLATE_MIN))
+
+            backend, created = self.make()
+            backend.adaptive_store = store
+            self.request(backend, p.OPEN_SESSION, 1, 0)
+            created[0].failure = OSError(errno.EIO, 'synthetic unseal failure')
+            with self.assertRaises(OSError):
+                self.request(backend, p.BEGIN_VERIFY, 2, payload=bytearray(orig))
+            # Bad sidecar quarantined; next verify transparently falls back to original!
+            self.assertIsNone(store.load(key))
+
 
 if __name__ == '__main__':
     unittest.main()

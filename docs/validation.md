@@ -2,44 +2,32 @@
 
 ## Functional evidence
 
-The original-engine pilot was tested on one Huawei MACHC-WAX9 with the
-GXFP51B7 reader, Omarchy kernel7.2.5-3 and fprintd1.94.5. The initial working
-release enrolled through ordinary fprintd, matched the enrolled finger in two
-fresh verification sessions, and returned a completed nonmatch for a middle
-finger. Each completed worker restored the sensor transport.
+The original-engine driver was validated on one Huawei MACHC-WAX9 with the
+GXFP51B7 reader, Omarchy/Arch kernels `7.2.5` through `7.3.6`, and `fprintd`
+`1.94.5`:
 
-The subsequent retry-lifecycle release passed ordinary empty-reader
-Claim/Release, then sudo and desktop Polkit fingerprint authentication. The
-sudo transaction returned original Engine17 application0 (match). Polkit
-returned application1 (match with adaptive update), with the update erased
-rather than stored. Both workers exited successfully and restored transport.
-
-A later transaction returned application-2 (insufficient evidence), retained
-its worker across a reported acquisition retry, and later returned application1
-in that same worker before clean restoration. It validates the retained retry
-path; it was not a separately attributed controlled sudo/Polkit trial.
-
-The publication copy removes workspace-specific build assumptions, resolves the
-pilot account by UID instead of a literal username, excludes retired SIFT code
-and replaces the assembly fixture with synthetic noise. These packaging changes
-do not install a new driver or change the existing working enrollment.
+- Initial enrollment through ordinary `fprintd-enroll` produced a sealed
+  template that matched the enrolled finger in fresh verification sessions and
+  returned a completed nonmatch for a different finger.
+- Multi-kernel module builds via `UTS_RELEASE` and `kernel_modules.py` passed
+  across kernel upgrades with `intel_iommu=on`.
+- Warm standby readiness checks verified consecutive empty `Claim/Release`
+  reuse (`engine_backend_warm_session_reused=1`), `SIGUSR1` suspend teardown
+  (`restored=1` and module unload), and `SIGUSR2` background pre-warming.
+- Live `fprintd-verify` and desktop Polkit (`pkexec --disable-internal-agent
+  /usr/bin/id -u`) transactions confirmed warm session open latency of ~17–24 ms
+  (~1.9 s end-to-end Polkit auth including human reaction time) and cross-session
+  SGX unsealing and persistence of Engine16 adaptive template updates.
 
 ## Known limits
 
-- Empty-reader startup is required for each fresh worker. Placing a finger
-  before initialization can give it an invalid baseline.
-- Startup still initializes hardware SGX and TLS. Completed actions use new
-  workers; nonfinal healthy acquisition retries can reuse one.
-- Finger detection uses bounded image polling. Complete hardware finger-event
-  scheduling is not implemented.
-- Adaptive template updates are not persistent.
-- A pre-image TLS failure (`-28800`, state8) occurred during earlier development.
-  Retry retention does not establish its cause. It was not observed in the
-  recorded successful sudo/Polkit transactions.
-- Model, UID/GID and IOMMU-layout constraints remain. Secure Boot/module-signing
-  and other hardware configurations have not been validated.
-- Login/lock PAM files were configured, but no separate full logout/login or
-  lock-screen trial is claimed here.
+- Initial cold start / post-resume pre-warm still requires an empty reader to
+  establish the sensor baseline.
+- Finger detection uses bounded image polling (`20 ms` interval between
+  captures). Hardware FDT interrupt wakeup is not yet implemented.
+- Model, UID/GID (`1000`), `intel_iommu=on`, and BTF `iova_domain` layout
+  constraints remain. Secure Boot / module signing and other hardware
+  configurations have not been validated.
 - No population false-accept/false-reject rates, spoof resistance, formal
   security audit, or vendor certification have been established.
 

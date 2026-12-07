@@ -142,7 +142,8 @@ static inline int es_verify_image(EngineServiceAction *s, uint32_t *event)
         .length = s->template_length, .study = b, .update_size = b + 4,
         .liveness = b + 8, .new_image = 1};
     /* Original EngineAdapter Attach 0x180016288 sets context+0x9c=1.
-     * We retain its study request but intentionally discard adaptive output. */
+     * Export the SGX-sealed adaptive template on result==1 so the root backend
+     * can persist it safely while keeping the original fprintd template intact. */
     s->memory[b] = 1;
     if (es_invoke(s, ES_VERIFY)) return EIO;
     int result = ms->result;
@@ -158,9 +159,12 @@ static inline int es_verify_image(EngineServiceAction *s, uint32_t *event)
         memset(s->memory + s->output, 0, update);
         int error = es_invoke(s, ES_UPDATE);
         int inner = out->result;
-        explicit_bzero(s->memory + s->output, update);
-        if (error || inner) return EIO;
-        s->metadata.flags |= GXOE_ADAPTIVE_UPDATE_DISCARDED;
+        if (error || inner) {
+            explicit_bzero(s->memory + s->output, update);
+            return EIO;
+        }
+        s->metadata.blob_length = update;
+        s->metadata.flags |= GXOE_ADAPTIVE_UPDATE_EXPORTED;
     }
     *event = GXOE_MATCH; s->done = 1;
     return 0;
@@ -201,7 +205,7 @@ static inline int es_action_end(EngineServiceAction *s)
     if (s->enrollment_live) result = s->call(s->tcs, ES_DISCARD, 0) ? EIO : 0;
     explicit_bzero(s->memory + s->input, GXOE_TEMPLATE_MAX);
     explicit_bzero(s->memory + s->output, GXOE_TEMPLATE_MAX);
-    s->enrollment_live = 0; s->template_length = 0; s->action = 0;
+    s->enrollment_live = 0; s->template_length = 0; s->action = 0; s->done = 0;
     return result;
 }
 #endif

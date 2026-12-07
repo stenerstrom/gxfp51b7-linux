@@ -18,7 +18,7 @@ TARGET_COUNT = 20
 SOCKET_PATH = '/run/gxfp51b7-engine/reader.sock'
 DESCRIBE, OPEN_SESSION, BEGIN_ENROLL, BEGIN_VERIFY, STEP, END_ACTION, CLOSE_SESSION = range(1, 8)
 READY, WAIT_FINGER, WAIT_REMOVE, ENROLL_ACCEPTED, RETRY, ENROLL_COMPLETE, MATCH, NO_MATCH, CLOSED = range(1, 10)
-ADAPTIVE_UPDATE_DISCARDED, REQUIRES_EMPTY_START, RETRY_SESSION_RETAINED = 1, 2, 4
+ADAPTIVE_UPDATE_DISCARDED, REQUIRES_EMPTY_START, RETRY_SESSION_RETAINED, ADAPTIVE_UPDATE_EXPORTED = 1, 2, 4, 8
 OPERATIONS = frozenset(range(1, 8))
 EVENTS = frozenset(range(1, 10))
 
@@ -136,8 +136,13 @@ def validate_reply(reply):
               reply.coverage, reply.flags)
     if any(type(value) is not int or not 0 <= value < 2**32 for value in values):
         raise ValueError('Invalid original Engine numeric metadata')
-    if reply.flags & ~(ADAPTIVE_UPDATE_DISCARDED | REQUIRES_EMPTY_START | RETRY_SESSION_RETAINED):
+    if reply.flags & ~(ADAPTIVE_UPDATE_DISCARDED | REQUIRES_EMPTY_START |
+                       RETRY_SESSION_RETAINED | ADAPTIVE_UPDATE_EXPORTED):
         raise ValueError('Unknown original Engine response flags')
+    if (reply.flags & ADAPTIVE_UPDATE_DISCARDED) and (reply.flags & ADAPTIVE_UPDATE_EXPORTED):
+        raise ValueError('Adaptive update cannot be both discarded and exported')
+    if (reply.flags & ADAPTIVE_UPDATE_EXPORTED) and (reply.status or reply.event != MATCH):
+        raise ValueError('Adaptive update export is only valid on MATCH')
     if reply.flags & RETRY_SESSION_RETAINED:
         if (reply.operation != END_ACTION or reply.status or reply.event != CLOSED or
                 reply.flags != RETRY_SESSION_RETAINED or any(values[:-1]) or reply.blob):
@@ -152,11 +157,13 @@ def validate_reply(reply):
                           EVENTS - {READY, CLOSED} if reply.operation == STEP else {READY})
         if reply.event not in allowed_events:
             raise ValueError('Original Engine event does not match its operation')
-        if reply.event == ENROLL_COMPLETE:
+        expects_blob = (reply.event == ENROLL_COMPLETE or
+                        (reply.event == MATCH and bool(reply.flags & ADAPTIVE_UPDATE_EXPORTED)))
+        if expects_blob:
             if not TEMPLATE_MIN <= len(reply.blob) <= TEMPLATE_MAX:
                 raise ValueError('Exported sealed template is outside the resource bound')
         elif reply.blob:
-            raise ValueError('Only completed enrollment may export a template')
+            raise ValueError('Only completed enrollment or adaptive match may export a template')
 
 
 def send_reply(connection, reply):
@@ -187,11 +194,14 @@ def read_reply(connection, request):
         raise ValueError('Invalid original Engine response size or event')
     metadata = read_exact(connection, METADATA.size)
     values = METADATA.unpack(metadata)
+    flags = values[-2]
     blob_length = values[-1]
     if size != METADATA.size + blob_length:
         raise ValueError('Original Engine response length mismatch')
-    if ((event == ENROLL_COMPLETE and not TEMPLATE_MIN <= blob_length <= TEMPLATE_MAX) or
-            (event != ENROLL_COMPLETE and blob_length)):
+    expects_blob = (event == ENROLL_COMPLETE or
+                    (event == MATCH and bool(flags & ADAPTIVE_UPDATE_EXPORTED)))
+    if ((expects_blob and not TEMPLATE_MIN <= blob_length <= TEMPLATE_MAX) or
+            (not expects_blob and blob_length)):
         raise ValueError('Unexpected original Engine response payload')
     reply = Reply(operation, sequence, session, 0, event, *values[:-1],
                   blob=read_exact(connection, blob_length))

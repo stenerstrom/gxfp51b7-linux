@@ -17,7 +17,7 @@ import time
 SERVICES = ('sudo', 'polkit-1', 'sddm', 'omarchy-lock-fingerprint')
 BEGIN = '# BEGIN gxfp51b7 fingerprint authentication'
 END = '# END gxfp51b7 fingerprint authentication'
-MODULE = 'pam_fprintd.so max-tries=1 timeout=15'
+MODULE = 'pam_fprintd.so max-tries=3 timeout=20'
 
 
 def sha(data):
@@ -70,7 +70,7 @@ def prepare(etc=Path('/etc/pam.d'), vendor=Path('/usr/lib/pam.d')):
                             source=source, content=render(service, base, preauth[0])))
     return dict(schema=1, scope='gxfp51b7-omarchy-pam', services=entries,
                 system_auth_sha256=sha(system_auth.encode()),
-                fingerprint_timeout_seconds=15, password_fallback=True)
+                fingerprint_timeout_seconds=20, password_fallback=True)
 
 
 def regular(path):
