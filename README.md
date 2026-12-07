@@ -39,7 +39,11 @@ See [validation and limitations](docs/validation.md).
 - x86-64 Linux with `intel_iommu=on`; verified on Omarchy/Arch kernels `7.2.5`
   through `7.3.6` using `UTS_RELEASE` and `native-sgx/kernel_modules.py`
   per-kernel module builds.
-- Python3.11 or newer for the build and host scripts.
+- Python 3.11 or newer for the build and backend service (`ExecStart` uses
+  `/usr/bin/python3`; on Debian/Ubuntu 22.04 where `/usr/bin/python3` is 3.10
+  with PyGObject `gi`, point the service unit's `ExecStart` at
+  `/usr/bin/python3.11` while keeping `check_engine_candidate.py` on
+  `/usr/bin/python3` — `engine_build.digest` is Python 3.10-compatible).
 - Working Intel SGX, `/dev/sgx_vepc`, KVM, and the required EPC capacity.
 - Running-kernel headers and BTF matching the kernel's IOVA layout. The
   low-level EC/IOMMU transport checks its assumptions before use.
@@ -106,8 +110,9 @@ empty. The installer can wait for fprintd's normal idle exit after that prompt.
 
 ```sh
 manifest_sha=$(sha256sum native-sgx/engine-service-build/build.json | cut -d ' ' -f1)
+# Pass --first-install on a fresh host; omit it when upgrading an existing release.
 pkexec /usr/bin/python3 -B "$PWD/native-sgx/install_engine_candidate.py" \
-  --manifest-sha256 "$manifest_sha" --reader-is-empty
+  --manifest-sha256 "$manifest_sha" --reader-is-empty --first-install
 ```
 
 Readiness failure restores the previous release and service configuration.

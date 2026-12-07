@@ -242,18 +242,37 @@ def wait_for_fprintd_exit(system, seconds=45, clock=time.monotonic, sleep=time.s
         sleep(.5)
 
 
-def apply_transaction(current, release, updates, system, probe, unchanged, owner=0):
-    """Switch only idle services; restore prior code/configuration on any failure."""
-    if not current.is_symlink():
-        raise RuntimeError('Expected the existing protected release pointer')
-    previous = current.readlink()
-    if not re.fullmatch(r'releases/[0-9a-f]{16}', previous.as_posix()):
-        raise RuntimeError('Unexpected previous release pointer')
+def apply_transaction(current, release, updates, system, probe, unchanged, owner=0, first_install=False):
+    """Switch only idle services; restore prior code/configuration on any failure.
+
+    When first_install=True, current must not yet exist and missing target
+    configs/drop-in directories are created and cleanly removed on rollback.
+    """
+    previous = None
+    if first_install:
+        if current.exists() or current.is_symlink():
+            raise RuntimeError('Release pointer already exists; omit --first-install to upgrade')
+    else:
+        if not current.is_symlink():
+            raise RuntimeError('Expected the existing protected release pointer; pass --first-install on a fresh host')
+        previous = current.readlink()
+        if not re.fullmatch(r'releases/[0-9a-f]{16}', previous.as_posix()):
+            raise RuntimeError('Unexpected previous release pointer')
     previous_configs = {}
+    created_dirs = []
     for path in updates:
+        if not path.parent.exists():
+            if not first_install:
+                raise RuntimeError('Unsafe installation directory')
+            protected_directory(path.parent.parent, owner)
+            path.parent.mkdir(mode=0o755)
+            created_dirs.append(path.parent)
         protected_directory(path.parent, owner)
-        data = read_regular(path, maximum=65536, owner=owner)
-        previous_configs[path] = (data, stat.S_IMODE(path.lstat().st_mode))
+        if first_install and not path.exists() and not path.is_symlink():
+            previous_configs[path] = None
+        else:
+            data = read_regular(path, maximum=65536, owner=owner)
+            previous_configs[path] = (data, stat.S_IMODE(path.lstat().st_mode))
     states = {unit: system.state(unit) for unit in (FPRINTD, BACKEND)}
     if states[FPRINTD] != 'inactive':
         raise RuntimeError('fprintd is active; leave the existing user operation untouched')
@@ -281,12 +300,29 @@ def apply_transaction(current, release, updates, system, probe, unchanged, owner
                 except BaseException as error:
                     failures.append(error)
             try:
-                atomic_pointer(current, previous)
-                for path, (data, mode) in previous_configs.items():
-                    atomic_file(path, data, mode)
+                if previous is None:
+                    current.unlink(missing_ok=True)
+                else:
+                    atomic_pointer(current, previous)
+                for path, prior in previous_configs.items():
+                    if prior is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        atomic_file(path, prior[0], prior[1])
+                for directory in reversed(created_dirs):
+                    try:
+                        directory.rmdir()
+                    except OSError:
+                        pass
                 system.command('daemon-reload')
             except BaseException as error:
                 failures.append(error)
+        elif created_dirs:
+            for directory in reversed(created_dirs):
+                try:
+                    directory.rmdir()
+                except OSError:
+                    pass
         if not failures and states[BACKEND] == 'active':
             try:
                 system.command('start', BACKEND)
@@ -294,7 +330,10 @@ def apply_transaction(current, release, updates, system, probe, unchanged, owner
                 failures.append(error)
         if failures:
             raise BaseExceptionGroup('Candidate rollout and rollback failed', [original, *failures]) from None
-        emit('previous_release_restored', release=previous.name)
+        if previous is None:
+            emit('first_install_rolled_back', release=release.name)
+        else:
+            emit('previous_release_restored', release=previous.name)
         raise
 
 
@@ -332,6 +371,8 @@ def main():
     parser.add_argument('--manifest-sha256', required=True)
     parser.add_argument('--reader-is-empty', action='store_true', required=True,
                         help='Required for the one ordinary fprintd Claim/Release readiness check')
+    parser.add_argument('--first-install', action='store_true',
+                        help='Bootstrap /opt/gxfp51b7/current and systemd units on a fresh host')
     args = parser.parse_args()
     if os.geteuid() != 0 or os.environ.get('PKEXEC_UID') != '1000':
         raise RuntimeError('Use local pkexec authentication as the UID1000 desktop owner')
@@ -356,7 +397,8 @@ def main():
                        env={'PATH': '/usr/bin', 'PKEXEC_UID': '1000', 'PYTHONDONTWRITEBYTECODE': '1'},
                        check=True, timeout=360)
     updates = {path: checked[name] for path, name in CONFIGURATION.items()}
-    apply_transaction(ROOT / 'current', release, updates, system, probe, unchanged)
+    apply_transaction(ROOT / 'current', release, updates, system, probe, unchanged,
+                      first_install=args.first_install)
     emit('original_engine_candidate_installed', release=release.name, readiness_passed=True,
          old_templates_preserved=True, templates_deleted=False, pam_changed=False,
          adaptive_update_persisted=True)

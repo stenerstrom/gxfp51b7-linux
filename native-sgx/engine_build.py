@@ -71,8 +71,11 @@ REQUIRED_FILES = frozenset({
 
 
 def digest(path):
+    hasher = hashlib.sha256()
     with path.open('rb') as source:
-        return hashlib.file_digest(source, 'sha256').hexdigest()
+        while chunk := source.read(65536):
+            hasher.update(chunk)
+    return hasher.hexdigest()
 
 
 def verify_build(project=None):

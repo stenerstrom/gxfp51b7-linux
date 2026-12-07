@@ -306,5 +306,51 @@ class ServiceRecoveryTests(unittest.TestCase):
                 install.System().command('start', install.BACKEND)
 
 
+class FirstInstallTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.current = self.root / 'current'
+        self.release = self.root / 'releases/fedcba9876543210'
+        self.release.mkdir(parents=True)
+        self.systemd = self.root / 'systemd'
+        self.systemd.mkdir(mode=0o755)
+        self.unit = self.systemd / 'gxfp51b7-backend.service'
+        self.dropin = self.systemd / 'fprintd.service.d/50-goodix-native.conf'
+        self.updates = {self.unit: b'backend\n', self.dropin: b'dropin\n'}
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_first_install_bootstraps_pointer_configs_and_dropin_dir(self):
+        system = FakeSystem(backend='inactive')
+        install.apply_transaction(self.current, self.release, self.updates, system,
+                                  lambda: None, lambda: None, owner=os.getuid(), first_install=True)
+        self.assertEqual(self.current.readlink(), Path('releases/fedcba9876543210'))
+        self.assertEqual(self.unit.read_bytes(), b'backend\n')
+        self.assertEqual(self.dropin.read_bytes(), b'dropin\n')
+        self.assertEqual(system.state(install.BACKEND), 'active')
+
+    def test_first_install_failure_removes_newly_created_files_and_dirs(self):
+        system = FakeSystem(backend='inactive')
+        def fail():
+            raise RuntimeError('Synthetic first-install readiness failure')
+        with self.assertRaisesRegex(RuntimeError, 'first-install'):
+            install.apply_transaction(self.current, self.release, self.updates, system,
+                                      fail, lambda: None, owner=os.getuid(), first_install=True)
+        self.assertFalse(self.current.exists() or self.current.is_symlink())
+        self.assertFalse(self.unit.exists())
+        self.assertFalse(self.dropin.exists())
+        self.assertFalse(self.dropin.parent.exists())
+        self.assertEqual(system.state(install.BACKEND), 'inactive')
+
+    def test_first_install_refuses_existing_pointer(self):
+        self.current.symlink_to('releases/0123456789abcdef')
+        system = FakeSystem(backend='inactive')
+        with self.assertRaisesRegex(RuntimeError, 'already exists'):
+            install.apply_transaction(self.current, self.release, self.updates, system,
+                                      lambda: None, lambda: None, owner=os.getuid(), first_install=True)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -10,6 +10,18 @@ ROOT = Path(__file__).resolve().parents[1]
 DEVICE = Path('/sys/bus/platform/devices/GXFP51B7:00')
 
 
+def _kmod_tool(name):
+    for directory in ('/usr/sbin', '/usr/bin', '/sbin'):
+        candidate = os.path.join(directory, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return os.path.join('/usr/sbin', name)
+
+
+INSMOD = _kmod_tool('insmod')
+RMMOD = _kmod_tool('rmmod')
+
+
 def read_sealed_blob():
     if os.geteuid() != 0 or not (os.environ.get('PKEXEC_UID') == '1000' or
                                os.environ.get('GXFP51B7_SERVICE') == '1'):
@@ -27,7 +39,7 @@ def read_sealed_blob():
         raise RuntimeError('BIOS reader module changed since its build')
     loaded, data = False, bytearray()
     try:
-        subprocess.run(['/usr/bin/insmod', str(module)], check=True)
+        subprocess.run([INSMOD, str(module)], check=True)
         loaded = True
         length = int(Path('/sys/module/gxfp51b7_sealed/parameters/sealed_length').read_text())
         if not 0x230 <= length <= 2044:
@@ -44,7 +56,7 @@ def read_sealed_blob():
     finally:
         if loaded:
             try:
-                subprocess.run(['/usr/bin/rmmod', 'gxfp51b7_sealed'], check=True)
+                subprocess.run([RMMOD, 'gxfp51b7_sealed'], check=True)
             except BaseException:
                 data[:] = b'\0' * len(data)
                 raise
