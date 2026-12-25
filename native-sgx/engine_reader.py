@@ -138,6 +138,34 @@ class EngineReader:
         self.last_worker_records = []
         self.transport_finished = False
         self.cancelled_after_reply = False
+        self.finger_armed = self.finger_unavailable = False
+
+    def wait_finger(self, seconds):
+        """True: finger; False: none yet; None: use image polling instead."""
+        if (self.closed or self.finger_unavailable or self.transport_finished or
+                not hasattr(self.bridge, 'wait_finger')):
+            return None
+        self.finger_armed = True
+        try:
+            state, stage, status = self.bridge.wait_finger(int(seconds * 1000))
+        except OSError as error:
+            state, stage, status = 2, 15, error.errno or 0
+        if state in (0, 1):
+            self.finger_armed = state == 0
+            return bool(state)
+        self.finger_unavailable = True
+        self.finger_armed = False
+        self.report('engine_finger_detection_unavailable=1 stage=' + str(stage) +
+                    ' status=' + str(status))
+        return None
+
+    def _stop_finger_wait(self):
+        if self.finger_armed:
+            self.finger_armed = False
+            try:
+                self.bridge.wait_finger(0)
+            except OSError:
+                self.finger_unavailable = True
 
     def start(self):
         if self.closed or self.pid > 0 or self.control is not None:
@@ -242,6 +270,8 @@ class EngineReader:
                 raise BaseExceptionGroup('Original Engine cancellation and cleanup failed',
                                           [error, cleanup]) from None
             raise error
+        if operation != wire.STEP and not self.closed:
+            self._stop_finger_wait()  # Never park a session with the sensor armed.
         if operation == wire.OPEN_SESSION and self.pid < 0 and not self.closed:
             self.start()
         try:

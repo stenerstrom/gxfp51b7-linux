@@ -27,7 +27,8 @@ def main():
                    'native-probe/engine-service/test_engine_metadata.c',
                    'native-probe/test_frame.c', 'native-probe/test_blob.c',
                    'native-probe/test_tls_hello.c', 'native-probe/test_chicago_config.c',
-                   'native-probe/test_chicago_factory_bus.c']
+                   'native-probe/test_chicago_factory_bus.c',
+                   'native-probe/test_chicago_fdt.c']
         for number, source in enumerate(sources):
             output = str(Path(directory) / str(number))
             subprocess.run(['gcc', '-Wall', '-Wextra', '-Werror', '-std=gnu11',

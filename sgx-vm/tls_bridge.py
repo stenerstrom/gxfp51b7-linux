@@ -31,6 +31,7 @@ CAPTURE = 0x4703
 IDLE = 0x4704
 SENSOR_IDENTITY = 0x80104705
 ENGINE_METADATA = 0x80184706
+FINGER_WAIT = 0xc0044707
 RECEIVE_CHUNK = 1024
 
 
@@ -254,6 +255,20 @@ class TlsBridge:
         except BaseException:
             output[:] = b'\0' * len(output)
             raise
+
+    def wait_finger(self, milliseconds):
+        """Return (state, stage, sensor status); state 1 finger, 0 none, 2 unavailable.
+
+        Zero milliseconds leaves detection. The kernel polls no image here.
+        """
+        if type(milliseconds) is not int or not 0 <= milliseconds <= 1000:
+            raise ValueError('Finger wait exceeds its bound')
+        if not self.original_engine_session or self.fd is None or self.capture_started:
+            return 2, 0, 0
+        value = bytearray(struct.pack('<i', milliseconds))
+        fcntl.ioctl(self.fd, FINGER_WAIT, value, True)
+        result, = struct.unpack('<i', value)
+        return result & 15, result >> 4 & 15, result >> 8 & 0xffff
 
     def call(self, operation, payload):
         """Return errno plus a bounded response; unknown operations fail closed."""

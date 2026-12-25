@@ -23,8 +23,10 @@ GXFP51B7 reader, Omarchy/Arch kernels `7.2.5` through `7.3.6`, and `fprintd`
 
 - Initial cold start / post-resume pre-warm still requires an empty reader to
   establish the sensor baseline.
-- Finger detection uses bounded image polling (`20 ms` interval between
-  captures). Hardware FDT interrupt wakeup is not yet implemented.
+- Hardware finger-down detection (FDT) was checked on one MACHC-WAX9 with BIOS
+  1.12 and EC firmware `GF_9ELIBE_EC_19019`. Finger removal, the first image of
+  an action and a 30-second refresh still use images, and any detection failure
+  falls back to paced image polling.
 - Model, UID/GID (`1000`), `intel_iommu=on`, and BTF `iova_domain` layout
   constraints remain. Secure Boot / module signing and other hardware
   configurations have not been validated.

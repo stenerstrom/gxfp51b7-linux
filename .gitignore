@@ -40,3 +40,4 @@ core.[0-9]*
 /native-probe/test_tls_hello
 /native-probe/test_chicago_config
 /native-probe/test_chicago_factory_bus
+/native-probe/test_chicago_fdt

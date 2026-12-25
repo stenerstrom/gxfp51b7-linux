@@ -32,6 +32,12 @@ WARM_MAX_AGE_SECONDS = 3300
 WARM_MAX_FRAMES = 380
 STARTUP_PREWARM_DELAY = 2.0
 RESUME_PREWARM_DELAY = 1.0
+# Each image occupies the EC, which also serves the keyboard. While no finger
+# is present, the sensor's own detection replaces images.
+FINGER_WAIT = 0.2       # one bounded wait; also the cancellation latency
+FINGER_SETTLE = 1.5     # keep taking images after a touch, while it settles
+FINGER_REFRESH = 30.0   # let the original classifier follow slow drift
+IMAGE_PAUSE = 0.2       # pacing when images are the only option
 ADAPTIVE_STORE_PATH = Path('/var/lib/gxfp51b7-adaptive')
 KEY_PATTERN = re.compile(r'^[0-9a-f]{64}$')
 
@@ -153,7 +159,8 @@ class AdaptiveTemplateStore:
 class EngineBackend:
     def __init__(self, reader_factory=EngineReader, identity_reader=process_identity,
                  clock=time.monotonic, token_factory=lambda: secrets.randbits(64),
-                 warm_standby=False, adaptive_store=None, prewarm_delay=None):
+                 warm_standby=False, adaptive_store=None, prewarm_delay=None,
+                 sleep=time.sleep):
         self.reader_factory = reader_factory
         self.identity_reader = identity_reader
         self.clock = clock
@@ -171,11 +178,41 @@ class EngineBackend:
         self.resume_requested = False
         self.phase = 'closed'
         self.last_activity = clock()
+        self.sleep = sleep
+        self.finger_settle_until = self.finger_refresh_at = 0.0
+        self.finger_reported = False
         self.failed_close = None
         self.last_step_event = None
         self.retry_reader = False
         self.verify_template_key = None
         self.using_adapted_template = False
+
+    def _should_capture(self):
+        """Decide whether this STEP needs an image or the finger is still absent."""
+        waiter = getattr(self.reader, 'wait_finger', None)
+        if waiter is None:
+            return True
+        if self.last_step_event == wire.WAIT_REMOVE:
+            self.sleep(IMAGE_PAUSE)
+            return True
+        if self.last_step_event != wire.WAIT_FINGER:
+            self.finger_refresh_at = self.clock() + FINGER_REFRESH
+            return True
+        now = self.clock()
+        if now < self.finger_settle_until:
+            return True
+        if now >= self.finger_refresh_at:
+            self.finger_refresh_at = now + FINGER_REFRESH
+            return True
+        found = waiter(FINGER_WAIT)
+        if found is None:
+            self.sleep(IMAGE_PAUSE)
+        elif found:
+            self.finger_settle_until = self.clock() + FINGER_SETTLE
+            if not self.finger_reported:
+                self.finger_reported = True
+                print('engine_backend_finger_detected=1', flush=True)
+        return found is not False
 
     def request_suspend(self, *_args):
         """Signal-safe suspend request (SIGUSR1)."""
@@ -416,13 +453,16 @@ class EngineBackend:
                 if adapted is not None:
                     wire.erase(adapted)
             self.phase = 'enroll' if request.operation == wire.BEGIN_ENROLL else 'verify'
+            self.finger_settle_until = 0.0
+            self.finger_reported = False
             self.last_step_event = None
             self.retry_reader = False
         elif request.operation == wire.STEP:
             if self.phase not in ('enroll', 'verify') or self.reader is None:
                 raise OSError(errno.EINVAL, 'Original Engine action is not active')
             try:
-                reply = self._forward(request, cancelled)
+                reply = (self._forward(request, cancelled) if self._should_capture() else
+                         self._reply(request, wire.WAIT_FINGER))
             except OSError as error:
                 if (error.errno == errno.EIO and self.using_adapted_template and
                         self.adaptive_store is not None and self.verify_template_key):

@@ -47,6 +47,14 @@ fresh. Between rapid verification retries (<2 s, such as `pam_fprintd`
 (>=2 s later), the removal gate resets so an immediate touch matches on the
 first frame.
 
+Each image occupies the EC, which also serves the keyboard. After the original
+classifier reports an empty reader, the kernel transport therefore measures the
+FDT base (`0x36`), arms finger-down detection (`0x32`) and waits for the sensor
+interrupt without EC traffic. The backend answers `STEP` with `WAIT_FINGER`
+until then and requests images only after a touch. One image every 30 seconds
+lets the classifier follow slow drift. If detection fails, the session
+continues with paced images and logs `engine_finger_detection_unavailable=1`.
+
 `SIGUSR1` (sent by `/usr/lib/systemd/system-sleep/gxfp51b7-sleep` before
 suspend) immediately closes any active or standby worker, restores all 7 sensor
 registers, and unloads `gxfp51b7_engine_service.ko`. `SIGUSR2` on resume
