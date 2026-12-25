@@ -87,6 +87,41 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(len(created), 2)
         self.assertEqual(created[1].calls, [p.OPEN_SESSION, p.BEGIN_ENROLL])
 
+    def finger_backend(self, events, answers):
+        backend, created = self.make(events)
+        now, pauses = [100.0], []
+        backend.clock = lambda: now[0]
+        backend.sleep = pauses.append
+        self.request(backend, p.OPEN_SESSION, 1, 0)
+        created[0].wait_finger = lambda seconds: answers.pop(0)
+        self.request(backend, p.BEGIN_ENROLL, 2)
+        return backend, created[0], now, pauses
+
+    def test_absent_finger_needs_no_image(self):
+        backend, reader, now, pauses = self.finger_backend(
+            [p.WAIT_FINGER, p.WAIT_FINGER, p.ENROLL_ACCEPTED], [False, False, True])
+        results = [self.request(backend, p.STEP, n).event for n in range(3, 8)]
+        self.assertEqual(results, [p.WAIT_FINGER] * 4 + [p.ENROLL_ACCEPTED])
+        # First classification, touch, then one more image while it settles.
+        self.assertEqual(reader.calls.count(p.STEP), 3)
+        self.assertEqual(pauses, [])
+
+    def test_unavailable_detection_returns_to_paced_images(self):
+        backend, reader, now, pauses = self.finger_backend(
+            [p.WAIT_FINGER, p.WAIT_FINGER, p.WAIT_REMOVE, p.WAIT_FINGER], [None, None])
+        for number in range(3, 7):
+            self.request(backend, p.STEP, number)
+        self.assertEqual(reader.calls.count(p.STEP), 4)
+        self.assertEqual(len(pauses), 3)
+
+    def test_long_wait_refreshes_the_original_classifier(self):
+        backend, reader, now, pauses = self.finger_backend([p.WAIT_FINGER, p.WAIT_FINGER], [False])
+        self.request(backend, p.STEP, 3)
+        self.request(backend, p.STEP, 4)
+        now[0] += 31
+        self.request(backend, p.STEP, 5)
+        self.assertEqual(reader.calls.count(p.STEP), 2)
+
     def test_owner_start_time_and_sequence_are_checked(self):
         backend, created = self.make()
         self.request(backend, p.OPEN_SESSION, 1, 0)

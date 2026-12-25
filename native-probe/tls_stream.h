@@ -18,6 +18,16 @@ static_assert(STREAM_ENGINE_IDENTITY == 0x80104705U);
 #include "engine_metadata.h"
 #define STREAM_ENGINE_METADATA _IOR('G', 6, u8[GXFP_ENGINE_METADATA_SIZE])
 static_assert(STREAM_ENGINE_METADATA == 0x80184706U);
+#include "chicago_fdt.h"
+/* In: milliseconds to wait, 0 to leave detection. Out: STREAM_FINGER_* in
+ * bits 0-3, failed stage in bits 4-7, last sensor status in bits 8-23.
+ */
+#define STREAM_FINGER_WAIT _IOWR('G', 7, int)
+static_assert(STREAM_FINGER_WAIT == 0xc0044707U);
+#define STREAM_FINGER_ABSENT 0
+#define STREAM_FINGER_PRESENT 1
+#define STREAM_FINGER_UNAVAILABLE 2
+#define STREAM_FINGER_WAIT_MAX 1000
 #endif
 #define STREAM_RX_LIMIT 0x7000
 #define STREAM_TX_LIMIT 0x1000
@@ -37,6 +47,10 @@ struct tls_stream_device {
 	int last_ack_command, last_ack_status;
 	bool opened, loaded, started, negotiation_done, capture_requested, discarding;
 	bool config_reply_received, configured;
+#ifdef GXFP_ORIGINAL_ENGINE_SERVICE
+	u8 fdt_base[CHICAGO_FDT_BASE_SIZE], fdt_event[CHICAGO_FDT_EVENT_SIZE];
+	bool fdt_event_received, fdt_armed, fdt_failed;
+#endif
 #ifdef GXFP_ORIGINAL_ENGINE_IDENTITY
 	struct gxfp_engine_identity engine_identity;
 #endif
@@ -137,6 +151,12 @@ static int stream_receive(struct tls_stream_device *s, unsigned int timeout_ms)
 				s->config_reply_received = true;
 				LOG("stream_config_response_received=1 payload_bytes=%u\n", n - 8);
 			}
+#ifdef GXFP_ORIGINAL_ENGINE_SERVICE
+			else if (chicago_fdt_is_event(s->rx, n)) {
+				memcpy(s->fdt_event, s->rx, n);
+				s->fdt_event_received = true;
+			}
+#endif
 		}
 		acknowledge(s->ack);
 		/* Allow EC to release its level before enabling the held IRQ. */
@@ -185,6 +205,101 @@ static int stream_control_wait(struct tls_stream_device *s, const u8 *frame,
 	return ret;
 }
 
+#ifdef GXFP_ORIGINAL_ENGINE_SERVICE
+static int stream_finger_disarm(struct tls_stream_device *s)
+{
+	static const u8 idle[] = { 0xa0, 6, 0, 0xa6, 0x70, 3, 0, 0x14, 0, 0x23 };
+	if (!s->fdt_armed) return 0;
+	s->fdt_armed = false;
+	return stream_control_wait(s, idle, sizeof(idle), false);
+}
+
+static int stream_finger_command(struct tls_stream_device *s, u8 command)
+{
+	u8 request[CHICAGO_FDT_REQUEST_SIZE];
+	unsigned int length = chicago_fdt_request(request, sizeof(request), command, s->fdt_base);
+	int ret;
+	if (!length) return -EINVAL;
+	s->fdt_event_received = false;
+	s->fdt_armed = true; /* Leave detection even after a partial command. */
+	ret = stream_control_wait(s, request, length, false);
+	if (!ret && !(s->last_ack_status & 1)) ret = -EIO;
+	return ret;
+}
+
+/* Measure the empty reader, then let the sensor watch for a finger. */
+static int stream_finger_arm(struct tls_stream_device *s)
+{
+	unsigned long deadline;
+	int ret = stream_finger_command(s, CHICAGO_FDT_MANUAL);
+	if (ret) return ret;
+	deadline = jiffies + msecs_to_jiffies(500);
+	while (!s->fdt_event_received && time_before(jiffies, deadline)) {
+		ret = stream_receive(s, 50);
+		if (ret < 0 && ret != -ETIMEDOUT) return ret;
+	}
+	if (!s->fdt_event_received) return -ETIMEDOUT;
+	if (chicago_fdt_event(s->fdt_event) != CHICAGO_FDT_BASE ||
+	    !chicago_fdt_down_base(s->fdt_event, s->fdt_base)) return -EBADMSG;
+	return stream_finger_command(s, CHICAGO_FDT_DOWN);
+}
+
+/* Wait without any EC traffic: only the interrupt count and GPIO are read
+ * until the sensor reports. A failure never ends the session; it makes the
+ * caller return to image polling.
+ */
+static int stream_finger_wait_locked(struct tls_stream_device *s, unsigned int timeout_ms)
+{
+	unsigned long deadline;
+	unsigned int stage = 1, reversed = 0;
+	int ret;
+	if (!timeout_ms) {
+		ret = stream_finger_disarm(s);
+		return ret ? STREAM_FINGER_UNAVAILABLE | 5 << 4 : STREAM_FINGER_ABSENT;
+	}
+	if (s->fdt_failed || !s->started || !s->negotiation_done || !s->configured ||
+	    s->capture_requested || s->fifo_length)
+		return STREAM_FINGER_UNAVAILABLE | stage << 4;
+	stage = 2;
+	if (!s->fdt_armed && stream_finger_arm(s)) goto failed;
+	deadline = jiffies + msecs_to_jiffies(timeout_ms);
+	do {
+		if (!s->fdt_event_received) {
+			rearm_observer(s->irq);
+			if (atomic_read(&observer->interrupts) == s->last_interrupts) {
+				msleep(10);
+				continue;
+			}
+			stage = 3;
+			ret = stream_receive(s, 50);
+			if (ret < 0 && ret != -ETIMEDOUT) goto failed;
+			if (!s->fdt_event_received) continue;
+		}
+		s->fdt_event_received = false;
+		switch (chicago_fdt_event(s->fdt_event)) {
+		case CHICAGO_FDT_FINGER:
+			s->fdt_armed = false; /* One report ends down mode. */
+			return STREAM_FINGER_PRESENT | 2 << 8;
+		case CHICAGO_FDT_REVERSE:
+			stage = 4;
+			if (++reversed > 3 || !chicago_fdt_down_base(s->fdt_event, s->fdt_base) ||
+			    stream_finger_command(s, CHICAGO_FDT_DOWN)) goto failed;
+			break;
+		case CHICAGO_FDT_FAULT:
+			goto failed;
+		default:
+			break;
+		}
+	} while (time_before(jiffies, deadline));
+	return STREAM_FINGER_ABSENT;
+failed:
+	s->fdt_failed = true;
+	ret = s->fdt_event[7] | s->fdt_event[8] << 8;
+	stream_finger_disarm(s);
+	return STREAM_FINGER_UNAVAILABLE | stage << 4 | ret << 8;
+}
+#endif
+
 static int stream_capture_locked(struct tls_stream_device *s)
 {
 	/* ChicagoHUSetMode(2), original gfspi 0x18002d3f1..0x18002d4a0:
@@ -201,6 +316,10 @@ static int stream_capture_locked(struct tls_stream_device *s)
 	if (s->capture_requested) return -EBUSY;
 	if (s->fifo_length) return -EBUSY;
 	if (s->captures >= capture_limit) return -EDQUOT;
+#ifdef GXFP_ORIGINAL_ENGINE_SERVICE
+	ret = stream_finger_disarm(s);
+	if (ret) return ret;
+#endif
 	s->last_interrupts = atomic_read(&observer->interrupts);
 	memcpy_fromio(s->previous, s->mmio + 0x1000, STREAM_RX_LIMIT);
 	s->previous_length = frame_length(s->previous, STREAM_RX_LIMIT);
@@ -341,6 +460,9 @@ static void stream_finish_locked(struct tls_stream_device *s)
 #endif
 	capture_quiet = false;
 	LOG("stream_total_image_requests=%u\n", s->captures);
+#ifdef GXFP_ORIGINAL_ENGINE_SERVICE
+	stream_finger_disarm(s);
+#endif
 	stream_capture_idle(s);
 #ifdef GXFP_CHICAGO_FACTORY_CAPTURE
 	if (s->factory_changed) {
@@ -531,6 +653,14 @@ static long stream_ioctl(struct file *file, unsigned int command, unsigned long 
 		else if (copy_to_user((void __user *)argument, metadata, sizeof(metadata))) ret = -EFAULT;
 		else ret = 0;
 		memzero_explicit(metadata, sizeof(metadata));
+	}
+	else if (command == STREAM_FINGER_WAIT) {
+		if (copy_from_user(&value, (void __user *)argument, sizeof(value))) ret = -EFAULT;
+		else if (value < 0 || value > STREAM_FINGER_WAIT_MAX) ret = -EINVAL;
+		else {
+			value = stream_finger_wait_locked(s, value);
+			ret = copy_to_user((void __user *)argument, &value, sizeof(value)) ? -EFAULT : 0;
+		}
 	}
 #endif
 #ifdef GXFP_ORIGINAL_ENGINE_IDENTITY

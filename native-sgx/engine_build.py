@@ -45,7 +45,7 @@ REQUIRED_FILES = frozenset({
     'native-probe/gxfp51b7_native.c', 'native-probe/factory_startup_policy.h',
     'native-probe/engine_identity.h', 'native-probe/engine_metadata.h',
     'native-probe/tls_stream.h', 'native-probe/chicago_factory_config.h',
-    'native-probe/chicago_factory_bus.h',
+    'native-probe/chicago_factory_bus.h', 'native-probe/chicago_fdt.h',
     'native-probe/engine-service/gxfp51b7_engine_service.ko',
     'native-probe/engine-service/gxfp51b7_engine_service.c',
     'native-probe/engine-service/Makefile',
